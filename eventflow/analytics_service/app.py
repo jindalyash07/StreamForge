@@ -4,6 +4,7 @@ from contextlib import asynccontextmanager, suppress
 import asyncio
 
 from fastapi import Depends, FastAPI, Response
+from fastapi.responses import JSONResponse
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -16,6 +17,7 @@ from shared.logging.config import configure_logging
 from shared.logging.middleware import RequestContextMiddleware
 from shared.observability.metrics import HTTP_REQUESTS, SERVICE_HEALTH, metrics_payload
 from shared.rate_limiting import RateLimitMiddleware
+from shared.supervision import is_running, supervise
 
 from analytics_service.service import AnalyticsService
 
@@ -41,18 +43,25 @@ def create_app(
         producer=producer,
     )
 
+    tasks: dict[str, asyncio.Task | None] = {"consumer": None}
+
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         await init_database(session_factory)
         if owns_producer:
             await producer.start()
-        consumer_task = asyncio.create_task(worker.start())
+        if resolved.run_consumers:
+            tasks["consumer"] = supervise(
+                asyncio.create_task(worker.start()), service_name=resolved.service_name, task_name="kafka-consumer"
+            )
         try:
             yield
         finally:
-            consumer_task.cancel()
-            with suppress(asyncio.CancelledError):
-                await consumer_task
+            consumer_task = tasks["consumer"]
+            if consumer_task is not None:
+                consumer_task.cancel()
+                with suppress(asyncio.CancelledError, Exception):
+                    await consumer_task
             if owns_producer:
                 await producer.stop()
 
@@ -87,8 +96,11 @@ def create_app(
     @app.get("/health")
     async def health(session: AsyncSession = Depends(get_session)):
         await session.execute(text("SELECT 1"))
-        SERVICE_HEALTH.labels(resolved.service_name).set(1)
-        return {"status": "ok", "service": resolved.service_name}
+        stopped = ["consumer"] if resolved.run_consumers and not is_running(tasks["consumer"]) else []
+        healthy = not stopped
+        SERVICE_HEALTH.labels(resolved.service_name).set(1 if healthy else 0)
+        body = {"status": "ok" if healthy else "degraded", "service": resolved.service_name, "stopped": stopped}
+        return JSONResponse(content=body, status_code=200 if healthy else 503)
 
     @app.get("/metrics")
     async def metrics() -> Response:

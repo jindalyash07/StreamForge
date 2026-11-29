@@ -19,6 +19,9 @@ class Settings(BaseSettings):
     rate_limit_per_minute: int = 120
     rate_limit_window_seconds: int = 60
     outbox_poll_interval_seconds: float = 1.0
+    # Start the Kafka consumer loop with the app. Tests turn this off to run the HTTP
+    # side without a broker.
+    run_consumers: bool = True
     # Simulated payment provider: orders above this amount are declined.
     payment_max_amount: Decimal = Decimal("100000")
 

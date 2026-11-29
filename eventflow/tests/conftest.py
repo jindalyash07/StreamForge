@@ -57,4 +57,5 @@ def test_settings(tmp_path: Path) -> Settings:
         log_level="INFO",
         database_url=f"sqlite+aiosqlite:///{tmp_path / 'app.db'}",
         kafka_bootstrap_servers="unused:9092",
+        run_consumers=False,
     )
