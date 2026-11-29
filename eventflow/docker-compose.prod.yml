@@ -1,0 +1,70 @@
+# Production overrides, layered on docker-compose.yml:
+#
+#   docker compose -f docker-compose.yml -f docker-compose.prod.yml --env-file .env.prod up -d --build
+#
+# Differences from local development:
+# - Only Caddy is reachable from outside (ports 80/443). Kafka, Postgres, Redis, Prometheus
+#   and the four services stay on the internal Docker network.
+# - Postgres uses a real password from .env.prod instead of "postgres".
+# - The services trust X-Forwarded-For from Caddy, so rate limiting sees each visitor's IP.
+
+x-prod-service: &prod-service
+  ports: !reset []
+
+services:
+  kafka:
+    ports: !reset []
+
+  postgres:
+    ports: !reset []
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env.prod}
+
+  redis:
+    ports: !reset []
+
+  prometheus:
+    ports: !reset []
+
+  order_service:
+    <<: *prod-service
+    environment:
+      ENVIRONMENT: production
+    command: ["uvicorn", "order_service.app:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers", "--forwarded-allow-ips", "*"]
+
+  payment_service:
+    <<: *prod-service
+    environment:
+      ENVIRONMENT: production
+
+  notification_service:
+    <<: *prod-service
+    environment:
+      ENVIRONMENT: production
+
+  analytics_service:
+    <<: *prod-service
+    environment:
+      ENVIRONMENT: production
+    command: ["uvicorn", "analytics_service.app:app", "--host", "0.0.0.0", "--port", "8003", "--proxy-headers", "--forwarded-allow-ips", "*"]
+
+  web:
+    build:
+      context: ./dashboard
+    restart: unless-stopped
+    environment:
+      SITE_ADDRESS: ${SITE_ADDRESS:-:80}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - order_service
+      - analytics_service
+
+volumes:
+  caddy_data:
+  caddy_config:

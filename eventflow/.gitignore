@@ -9,3 +9,7 @@ build/
 .ruff_cache/
 *.sqlite3
 *.db
+.env
+.env.*
+!.env.example
+node_modules/
