@@ -32,6 +32,8 @@ curl -X POST http://localhost:8000/orders \
 pytest                                   # run tests (SQLite + fake producer, no Kafka needed)
 pytest --cov                             # with coverage
 python -m shared.kafka.dlq_consumer      # print messages from dead.letter.queue
+python -m shared.kafka.dlq_replay        # republish them once the cause is fixed
+python -m bench.loadtest                 # benchmarks: see bench/README.md
 docker compose logs -f payment_service   # follow one service
 ```
 

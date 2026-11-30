@@ -13,3 +13,4 @@ build/
 .env.*
 !.env.example
 node_modules/
+dump.rdb

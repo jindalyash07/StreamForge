@@ -65,6 +65,7 @@ All commands run from `streamforge/eventflow` on the VM.
 | Follow one order across services | `... logs | grep <correlation-id>` |
 | Deploy a new version | `git pull && bash deploy/setup-vm.sh` |
 | Read the dead-letter queue | `... exec payment_service python -m shared.kafka.dlq_consumer` |
+| Replay the dead-letter queue | `... exec payment_service python -m shared.kafka.dlq_replay` |
 | Stop everything | `... down` (add `-v` to also delete the database) |
 
 ## Notes and limits
