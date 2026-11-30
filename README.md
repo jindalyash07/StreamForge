@@ -28,6 +28,7 @@ StreamForge contains **EventFlow**, a set of four independent Python microservic
 - [Event contract](#event-contract)
 - [Observability](#observability)
 - [Testing](#testing)
+- [Benchmarks](#benchmarks)
 - [Deploying to a server](#deploying-to-a-server)
 - [Deploying to Kubernetes](#deploying-to-kubernetes)
 - [Project structure](#project-structure)
@@ -109,7 +110,8 @@ Each consumer runs in its own consumer group (`order-service-group`, `payment-se
 | **Manual offset commits** | `shared/kafka/worker.py` | Auto-commit is off. An offset is committed only after the message was handled or safely parked in the DLQ, so a crash mid-processing means redelivery, not loss. |
 | **Idempotent consumers** | `shared/kafka/idempotency.py` | Each handler first inserts `(service, event_id)` into `processed_events`. A unique-constraint violation means "already seen", and the duplicate is skipped. The claim, the business write and the outgoing outbox row share one transaction. Together with the outbox this gives at-least-once delivery with effectively-once processing. |
 | **Retry with exponential backoff** | `shared/kafka/retry.py` | Up to 3 attempts per message, waiting 0.5 s then 1 s, each in a fresh database session. |
-| **Dead-letter queue** | `shared/kafka/dlq.py` | After the final failed attempt, the original event, the error, the topic and the attempt count go to `dead.letter.queue`, and the consumer moves on instead of blocking the partition. Malformed messages that can never succeed (bad JSON, invalid envelope) skip the retries and go straight to the DLQ. |
+| **Transient vs permanent failures** | `shared/kafka/errors.py` | A failure that means "a dependency is down" (connection refused or lost, server starting up, deadlock; classified by exception type and PostgreSQL SQLSTATE class) is never dead-lettered: the worker holds the message, retries with capped backoff (1 s → 30 s) and does not commit its offset until the outage ends. Only failures caused by the message itself go to the DLQ. Under a 10-second PostgreSQL stop this took lost orders from 7 per run to 0 (see Benchmarks). |
+| **Dead-letter queue** | `shared/kafka/dlq.py` | After the final failed attempt, the original event, the error, the topic and the attempt count go to `dead.letter.queue`, and the consumer moves on instead of blocking the partition. Malformed messages that can never succeed (bad JSON, invalid envelope) skip the retries and go straight to the DLQ. Once the cause is fixed, `python -m shared.kafka.dlq_replay` republishes them; idempotency makes replay safe even for events that half-succeeded. |
 | **Idempotent producer** | `shared/kafka/client.py` | `enable_idempotence=True` and `acks="all"` avoid duplicate writes on producer retries. |
 | **Correlation IDs** | `shared/logging/middleware.py` | An `X-Correlation-ID` from the HTTP request travels inside every downstream event, so one order can be followed across all services in the logs. |
 | **Rate limiting** | `shared/rate_limiting.py` | Fixed-window limit per client, per path, per service, backed by Redis (120 requests/minute by default). It fails open if Redis is unreachable. |
@@ -179,6 +181,13 @@ To see a declined payment, place an order above the limit, for example `"amount"
 
 ```bash
 docker compose exec payment_service python -m shared.kafka.dlq_consumer
+```
+
+Replay dead-lettered events once their cause is fixed (`--dry-run` lists them first, `--service payment-service` limits the replay):
+
+```bash
+docker compose exec payment_service python -m shared.kafka.dlq_replay --dry-run
+docker compose exec payment_service python -m shared.kafka.dlq_replay
 ```
 
 ### Configuration
@@ -277,9 +286,28 @@ pytest                       # or: pytest --cov
 - `tests/unit/test_outbox.py`: an order and its event commit or roll back together, the relay publishes each row once and in order, it recovers after a broker outage, and it only relays its own service's events.
 - `tests/unit/test_order_status.py`: payment results move an order to `paid` or `payment_failed`, duplicates are ignored, a final status is never overwritten, an unknown order goes to the DLQ path, and the recent-orders endpoint.
 - `tests/unit/test_supervision.py`: a crashed background task triggers a restart, a cancelled one does not.
+- `tests/unit/test_transient_failures.py`: outage errors are classified as transient and held, message errors still reach the DLQ, and the DLQ replay command's selection and offset handling.
 - `tests/integration/test_eventflow_flow.py`: the HTTP order flow, the full payment → notification → analytics chain, declined payments, the decline rule's boundaries, duplicate deliveries, and the analytics summary endpoint.
 
-32 tests run in about 3 seconds. SQLite ignores `FOR UPDATE` and `SKIP LOCKED`, so the row-lock behaviour was additionally checked against PostgreSQL 16 (see Reliability patterns).
+50 tests run in about 3 seconds. SQLite ignores `FOR UPDATE` and `SKIP LOCKED`, so the row-lock behaviour was additionally checked against PostgreSQL 16 (see Reliability patterns).
+
+## Benchmarks
+
+[`eventflow/bench/`](eventflow/bench/README.md) contains a load test and four fault-injection scenarios that run against the Docker stack and verify every order afterwards: none lost, none charged twice, analytics totals exact.
+
+```bash
+python -m bench.loadtest --orders 1000 --concurrency 1,8,32
+python -m bench.chaos --scenario all   # duplicate replay, service crash, Kafka pause, PostgreSQL stop
+```
+
+From the [validation run](eventflow/bench/RESULTS.md) (real PostgreSQL, Kafka replaced by an in-process bus):
+
+| Fault | Result |
+| --- | --- |
+| All 836 outbox events of 300 settled orders republished | 1,672 duplicate deliveries skipped; 0 extra payments or notifications |
+| Payment Service killed mid-load | 0 lost, 0 double charges; settled 5.5 s after restart |
+| Broker paused 10 s mid-load | API kept accepting 100% of orders; 0 lost |
+| PostgreSQL stopped 10 s under load | 0 lost orders (previous worker: 7 per run) |
 
 ## Deploying to a server
 

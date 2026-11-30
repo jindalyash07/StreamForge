@@ -23,6 +23,16 @@ EVENT_DLQ = Counter(
     "Total events routed to the DLQ",
     ["service", "topic"],
 )
+DUPLICATE_EVENTS = Counter(
+    "eventflow_duplicate_events_total",
+    "Redelivered events recognised by the idempotency table and skipped",
+    ["service", "topic"],
+)
+EVENT_STALLS = Counter(
+    "eventflow_event_stalls_total",
+    "Times a worker held a message because a dependency was unavailable (offset not committed)",
+    ["service", "topic"],
+)
 PROCESSING_LATENCY = Histogram(
     "eventflow_event_processing_seconds",
     "Event processing duration in seconds",

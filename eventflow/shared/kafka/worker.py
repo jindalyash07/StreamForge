@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from collections.abc import Awaitable, Callable
@@ -11,8 +12,9 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from shared.kafka.client import KafkaProducerClient
 from shared.kafka.dlq import publish_to_dlq
+from shared.kafka.errors import is_transient
 from shared.kafka.retry import run_with_retry
-from shared.observability.metrics import EVENT_DLQ, EVENT_RETRIES
+from shared.observability.metrics import EVENT_DLQ, EVENT_RETRIES, EVENT_STALLS
 from shared.schemas.events import EventEnvelope
 
 
@@ -42,6 +44,9 @@ class KafkaWorker:
         producer: KafkaProducerClient,
         attempts: int = 3,
         after_commit: Callable[[], None] | None = None,
+        retry_initial_delay: float = 0.5,
+        stall_initial_delay: float = 1.0,
+        stall_max_delay: float = 30.0,
     ) -> None:
         self.service_name = service_name
         self.bootstrap_servers = bootstrap_servers
@@ -52,6 +57,9 @@ class KafkaWorker:
         self.producer = producer
         self.attempts = attempts
         self.after_commit = after_commit
+        self.retry_initial_delay = retry_initial_delay
+        self.stall_initial_delay = stall_initial_delay
+        self.stall_max_delay = stall_max_delay
         # Created in start(): aiokafka needs a running event loop.
         self._consumer: AIOKafkaConsumer | None = None
 
@@ -120,7 +128,25 @@ class KafkaWorker:
                         EVENT_RETRIES.labels(self.service_name, event.event_type).inc()
                     raise
 
-        await run_with_retry(_operation, attempts=self.attempts)
+        # Permanent failures surface after `attempts` quick tries and go to the DLQ. Transient
+        # ones (the database is down) keep this message: wait with capped backoff and try again,
+        # without committing the offset, for as long as the outage lasts. Every other message
+        # would fail the same way, so holding the partition loses nothing.
+        stall_delay = self.stall_initial_delay
+        while True:
+            try:
+                await run_with_retry(_operation, attempts=self.attempts, initial_delay=self.retry_initial_delay)
+                return
+            except Exception as exc:  # noqa: BLE001
+                if not is_transient(exc):
+                    raise
+                EVENT_STALLS.labels(self.service_name, event.event_type).inc()
+                logger.warning(
+                    "Dependency unavailable; holding the message and retrying (offset not committed)",
+                    extra={"service": self.service_name, "event_id": event.event_id, "retry_in_seconds": stall_delay},
+                )
+                await asyncio.sleep(stall_delay)
+                stall_delay = min(stall_delay * 2, self.stall_max_delay)
 
     async def stop(self) -> None:
         if self._consumer is not None:

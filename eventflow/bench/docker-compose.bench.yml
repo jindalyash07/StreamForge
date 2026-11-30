@@ -1,0 +1,13 @@
+# Benchmark overrides, layered on docker-compose.yml:
+#
+#   docker compose -f docker-compose.yml -f bench/docker-compose.bench.yml up -d --build
+#
+# The load generator sends every request from one IP, which the API's normal rate limit
+# (120 requests/minute per client) would throttle within seconds.
+services:
+  order_service:
+    environment:
+      RATE_LIMIT_PER_MINUTE: "100000000"
+  analytics_service:
+    environment:
+      RATE_LIMIT_PER_MINUTE: "100000000"

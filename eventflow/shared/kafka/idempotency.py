@@ -5,6 +5,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from shared.database.models import ProcessedEvent
+from shared.observability.metrics import DUPLICATE_EVENTS
 
 
 async def claim_event(session: AsyncSession, service_name: str, event_id: str, event_type: str) -> bool:
@@ -15,6 +16,7 @@ async def claim_event(session: AsyncSession, service_name: str, event_id: str, e
         return True
     except IntegrityError:
         await session.rollback()
+        DUPLICATE_EVENTS.labels(service_name, event_type).inc()
         return False
 
 
