@@ -1,0 +1,12 @@
+.env
+.env.*
+!.env.example
+.git
+.venv
+__pycache__
+*.pyc
+.pytest_cache
+tests
+dashboard
+deploy
+kubernetes

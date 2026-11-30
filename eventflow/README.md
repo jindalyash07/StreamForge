@@ -24,6 +24,7 @@ curl -X POST http://localhost:8000/orders \
 | Notification | 8002 |
 | Analytics | 8003 |
 | Prometheus | 9090 |
+| Dashboard (`cd dashboard && npm run dev`) | 5173 |
 
 ## Common commands
 
@@ -33,5 +34,7 @@ pytest --cov                             # with coverage
 python -m shared.kafka.dlq_consumer      # print messages from dead.letter.queue
 docker compose logs -f payment_service   # follow one service
 ```
+
+To put it on a server with HTTPS, see [`deploy/README.md`](deploy/README.md).
 
 See also [`architecture/overview.md`](architecture/overview.md).

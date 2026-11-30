@@ -70,7 +70,11 @@ class AnalyticsService:
         }
 
     async def _get_snapshot(self, session: AsyncSession) -> AnalyticsSnapshot:
-        result = await session.execute(select(AnalyticsSnapshot).where(AnalyticsSnapshot.id == 1))
+        # Lock the totals row for this transaction. Without it, two replicas could both read
+        # total_orders = 5 and both write 6, losing an update (PostgreSQL; SQLite ignores it).
+        result = await session.execute(
+            select(AnalyticsSnapshot).where(AnalyticsSnapshot.id == 1).with_for_update()
+        )
         snapshot = result.scalar_one_or_none()
         if snapshot is None:
             snapshot = AnalyticsSnapshot(id=1)

@@ -1,0 +1,35 @@
+# SITE_ADDRESS is a hostname (e.g. 203-0-113-7.sslip.io) for automatic HTTPS,
+# or ":80" to serve plain HTTP on any address. docker-compose.prod.yml defaults it to ":80".
+{$SITE_ADDRESS} {
+	encode zstd gzip
+
+	header {
+		X-Content-Type-Options nosniff
+		Referrer-Policy strict-origin-when-cross-origin
+		-Server
+	}
+
+	# Public API: orders, live totals, health and the interactive API docs.
+	handle /orders* {
+		reverse_proxy order_service:8000
+	}
+	handle /analytics/summary {
+		reverse_proxy analytics_service:8003
+	}
+	handle /health {
+		reverse_proxy order_service:8000
+	}
+	handle /docs* {
+		reverse_proxy order_service:8000
+	}
+	handle /openapi.json {
+		reverse_proxy order_service:8000
+	}
+
+	# Everything else is the dashboard (a single-page app).
+	handle {
+		root * /srv
+		try_files {path} /index.html
+		file_server
+	}
+}
